@@ -1,0 +1,10 @@
+node_modules/
+state.json
+trades.jsonl
+loop.log
+loop.log.1
+heartbeat.json
+.env
+*.env
+api_private_key
+api_key_id

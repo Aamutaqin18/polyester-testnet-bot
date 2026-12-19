@@ -1,0 +1,161 @@
+HOW TO USE — POLYESTER TESTNET BOT
+==================================
+
+This bot claims the Polyester testnet daily reward (once per Main Account
+per UTC day) and trades paper spot markets with a simple momentum strategy.
+All assets are testnet/paper and have no monetary value.
+
+IMPORTANT: this bot trades genuinely. Do not use it for wash trading,
+self-matching, or artificial volume — that violates Polyester's Terms and
+can get an account disqualified from reward programs.
+
+REPOSITORY CONTENTS
+-------------------
+- bot.mjs                       : one bot cycle (claim + exits + rebalance + entries)
+- loop.mjs                      : runs a cycle every 30 minutes, writes heartbeat.json
+- polyester_api.mjs             : Ed25519 signed-request REST helper (status/balances/claim)
+- polyester-testnet-bot.service : example systemd unit for loop.mjs
+- HOW-TO-USE.txt                : this file
+- package.json                  : dependencies (@polyester/sdk)
+
+Runtime files (state.json, trades.jsonl, loop.log, heartbeat.json) and
+node_modules are not stored in the repo; they are created automatically.
+
+REQUIREMENTS
+------------
+- Node.js 22 or newer
+- A Polyester testnet account (https://testnet.polyester.com) that can
+  already claim the daily reward (the first claim requires one-time
+  X or Discord verification)
+- A Polyester API key with limited permissions (see step 2)
+
+STEP 1 — GENERATE AN ED25519 KEYPAIR
+------------------------------------
+Polyester API keys are Ed25519 signed-request keys: you register the public
+key, and the private key stays on your machine to sign requests. The private
+key is NEVER sent to Polyester, GitHub, or anyone else.
+
+Run this once on the machine that will run the bot:
+
+  mkdir -p ~/.config/polyester-testnet
+  node -e "
+  const c=require('crypto'),fs=require('fs'),os=require('os'),path=require('path');
+  const {publicKey,privateKey}=c.generateKeyPairSync('ed25519');
+  const pub=publicKey.export({type:'spki',format:'der'}).subarray(-32);
+  const priv=privateKey.export({type:'pkcs8',format:'der'}).subarray(-32);
+  const dir=path.join(os.homedir(),'.config','polyester-testnet');
+  fs.writeFileSync(path.join(dir,'api_private_key'),priv.toString('hex')+'\n',{mode:0o600});
+  fs.writeFileSync(path.join(dir,'api_public_key.txt'),pub.toString('hex')+'\n');
+  console.log('Public key:',pub.toString('hex'));
+  "
+
+Note the printed public key. The api_private_key file must have 600
+permissions. The scripts read configuration from
+~/.config/polyester-testnet/.
+
+STEP 2 — REGISTER THE PUBLIC KEY ON POLYESTER
+---------------------------------------------
+Log in to your own Polyester testnet account, then:
+
+1. Account -> API Keys -> Create API Key
+2. Account: Main Account (required; a Subaccount key cannot claim the
+   daily reward)
+3. Label: anything, e.g. "testnet bot"
+4. Keypair: choose "Bring your own key" and paste the public key from step 1
+5. Complete MFA/passkey if prompted
+6. Open the key details -> API Key Permissions and enable ONLY:
+   - Spot Trading: Write
+   - Balances: Read
+   - Daily Reward Status
+   - Claim Daily Reward
+   Leave disabled/None: External Withdrawals, Outgoing Internal Transfers,
+   Address Book, deposit addresses, and all admin/API-key permissions.
+7. Save the Key ID shown (format ak_...) to the config directory:
+
+  printf '%s\n' 'ak_...your-key-id...' > ~/.config/polyester-testnet/api_key_id
+
+The Key ID is an identifier, not a secret. Only api_private_key is secret.
+
+STEP 3 — INSTALL DEPENDENCIES
+-----------------------------
+In the repository directory:
+
+  npm install
+
+STEP 4 — READ-ONLY SMOKE TEST
+-----------------------------
+Do not trade yet. Verify access first:
+
+  node polyester_api.mjs status     # daily claim status + next reset
+  node polyester_api.mjs balances   # nonzero Main Account balances
+
+If both return status 200, the key and permissions are correct.
+
+STEP 5 — RUN ONE CYCLE
+----------------------
+  node bot.mjs cycle
+
+One cycle does, in order:
+1. Checks daily claim status; claims only if the status is "available"
+   (idempotent — it never claims twice in one UTC day).
+2. Exits open positions on take-profit +1.5%, stop-loss -1%, 1h momentum
+   reversal <= -0.5% after holding >= 2h, or a maximum hold of 12h.
+3. Once per UTC day, if USDT is below 35% of equity, sells 60% of claimed
+   assets (WLD/XAUT/ETH/SOL/XRP/BNB whose pairs are enabled) into USDT.
+4. Opens up to 3 new positions from enabled USDT pairs that are liquid
+   (24h volume >= $1M), tight-spread (<= 0.2%), with 1h momentum between
+   +0.1% and +2.5%, ranked by 1h momentum + 0.5 x 4h momentum.
+   Position size is 15% of equity, clamped to $25-$150.
+
+The cycle prints a JSON summary, appends to trades.jsonl, and stores open
+positions in state.json.
+
+STEP 6 — RUN CONTINUOUSLY EVERY 30 MINUTES
+------------------------------------------
+Simple foreground loop:
+
+  node loop.mjs
+
+Or with systemd (Linux): adjust the paths in
+polyester-testnet-bot.service, then:
+
+  sudo cp polyester-testnet-bot.service /etc/systemd/system/
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now polyester-testnet-bot
+  systemctl status polyester-testnet-bot
+
+loop.mjs writes heartbeat.json after every cycle; check that file to
+confirm the bot is alive (fresh timestamp, status "ok").
+
+If your machine sits behind a proxy, systemd services do not inherit your
+shell environment. Add an EnvironmentFile with your proxy/CA variables
+(HTTP_PROXY, HTTPS_PROXY, NODE_USE_ENV_PROXY, NODE_EXTRA_CA_CERTS, etc.)
+to the unit, with 600 file permissions.
+
+SECURITY
+--------
+- api_private_key: 600 permissions, never commit it, never paste it in chat.
+- Your wallet private key (MetaMask etc.) is not needed by this bot at all.
+  Never give it to anyone.
+- The API key can be revoked anytime from the API Keys menu on Polyester.
+- .gitignore already excludes state, logs, and node_modules; still check
+  `git status` before committing.
+
+TROUBLESHOOTING
+---------------
+- TIMESTAMP_SKEW: your clock differs from the server. The bot uses a
+  30-second receive window and the REST helper syncs its offset from
+  /v1/time; keep the system clock accurate (NTP).
+- VALIDATION_FAILED on orders: usually an over-long clientOrderId, a
+  quantity that does not match the pair step size, or a notional below
+  the pair minimum ($5).
+- BTC/ETH pairs are sometimes cancel_only; the bot only trades pairs with
+  status "enabled", so that is expected.
+- Balances can lag a few seconds after a buy; the bot waits and re-checks
+  before recording a position.
+
+STRATEGY PARAMETERS
+-------------------
+All parameters live in bot.mjs (the cycle function): TP/SL, max hold,
+position count, position size, momentum/spread/volume filters. Edit them
+there and restart the loop/service.

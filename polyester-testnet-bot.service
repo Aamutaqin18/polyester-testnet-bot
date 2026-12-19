@@ -1,0 +1,18 @@
+[Unit]
+Description=Polyester testnet claim + momentum trading bot (30m cycle)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust these paths to where you cloned the repo and your home directory.
+WorkingDirectory=/home/YOUR_USER/polyester-testnet-bot
+Environment=HOME=/home/YOUR_USER
+ExecStart=/usr/bin/node /home/YOUR_USER/polyester-testnet-bot/loop.mjs
+Restart=always
+RestartSec=30
+TimeoutStopSec=15
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

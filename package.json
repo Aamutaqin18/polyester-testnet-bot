@@ -1,0 +1,1 @@
+{"dependencies":{"@polyester/sdk":"^0.37.0"},"description":"Polyester testnet daily claim + genuine momentum spot trading bot (paper assets only)","license":"ISC","name":"polyester-testnet-bot","scripts":{"balances":"node polyester_api.mjs balances","cycle":"node bot.mjs cycle","loop":"node loop.mjs","status":"node polyester_api.mjs status"},"type":"module","version":"1.0.0"}
